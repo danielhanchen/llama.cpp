@@ -5,7 +5,7 @@ Contents, same answers, speed (llama-bench), time to load, processor use after a
 Limits, fixed before the first run: N / today at least 0.98 in every speed cell, idle use not higher (0.1 CPU seconds of slack over 10 s)."""
 import argparse, ctypes, glob, json, os, re, statistics as st, subprocess, sys, time, urllib.request
 A = argparse.ArgumentParser(); A.add_argument("--pk", required=True); A.add_argument("--models", required=True); A.add_argument("--out", required=True)
-A.add_argument("--rounds", type=int, default=4); A.add_argument("--minutes", type=float, default=70); A.add_argument("--quick", action="store_true"); a = A.parse_args(); a.out = os.path.abspath(a.out)
+A.add_argument("--rounds", type=int, default=4); A.add_argument("--minutes", type=float, default=70); A.add_argument("--quick", action="store_true"); A.add_argument("--threads", default="", help="only these thread settings, by the start of their name"); a = A.parse_args(); a.out = os.path.abspath(a.out)
 WIN = os.name == "nt"; X = ".exe" if WIN else ""; T0 = time.time(); os.makedirs(a.out, exist_ok=True)
 D = {"T1": os.path.abspath(a.pk + "/today"), "T2": os.path.abspath(a.pk + "/today"), "N": os.path.abspath(a.pk + "/new")}
 if not WIN: D = {k: os.path.dirname(glob.glob(v + "/**/llama-server", recursive=True)[0]) for k, v in D.items()}
@@ -70,6 +70,7 @@ say("ANSWERS", "equal" if len({json.dumps(o) for v in ANS.values() for o in v}) 
 
 # 4. speed
 n = os.cpu_count(); TH = [("default", []), ("all%d" % n, ["-t", str(n)])] + ([("4", ["-t", "4"])] if n != 4 else []); P, G = "512,4096", "128"
+if a.threads: TH = [t for t in TH if t[0].startswith(tuple(a.threads.split(",")))]; assert TH
 if a.quick: TH, P, G = [("2", ["-t", "2"])], "32,64", "8"
 def bench(k, m, t, rnd, busy=False):
     P1 = P.split(",")[0] if busy else P; rep = "3" if os.path.getsize(m) < 1e9 else "1"

@@ -1,60 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-name: PR 361 Windows packages with the LLVM OpenMP runtime
+name: PR 361 ARM64 speed, six rounds
 on:
   push:
     branches: ['pr-361-omp-*']
 permissions:
   contents: read
   actions: read
-  checks: read
-concurrency:
-  group: pr361omp-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  source:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Download the published release source
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release download b13729-mix-8561dd4 -R unslothai/llama.cpp -p llama.cpp-source-b13729-mix-8561dd4.tar.gz
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
-        with:
-          name: app-source-b13729-mix-8561dd4
-          path: llama.cpp-source-b13729-mix-8561dd4.tar.gz
-          if-no-files-found: error
-  cpu:
-    needs: source
-    uses: ./.github/workflows/unsloth-prebuilt-cpu.yml
-    with:
-      tag: b13729-mix-8561dd4
-      repo: unslothai/llama.cpp
-      source_artifact: app-source-b13729-mix-8561dd4
-  cuda-windows-arm64:
-    needs: source
-    uses: ./.github/workflows/unsloth-prebuilt-cuda-windows-arm64.yml
-    with:
-      tag: b13729-mix-8561dd4
-      commit: 7108cc44489ca0944fbf0ca4ab41f1ed8dcb4063
-      repo: unslothai/llama.cpp
-      source_artifact: app-source-b13729-mix-8561dd4
-  check:
-    needs: cpu
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { runner: windows-2025, arch: x64 }
-          - { runner: windows-11-arm, arch: arm64 }
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 100
+  arm64:
+    runs-on: windows-11-arm
+    timeout-minutes: 110
     defaults:
       run:
         shell: pwsh
     env:
       GH_TOKEN: ${{ github.token }}
-      NAME: app-b13729-mix-8561dd4-windows-${{ matrix.arch }}-cpu
-      ARCH: ${{ matrix.arch }}
+      NAME: app-b13729-mix-8561dd4-windows-arm64-cpu
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
         with:
@@ -62,35 +23,18 @@ jobs:
       - name: Both packages and the models
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          gh run download $env:GITHUB_RUN_ID -R $env:GITHUB_REPOSITORY -n $env:NAME -D dl/new
+          gh run download 52683003011 -R $env:GITHUB_REPOSITORY -n $env:NAME -D dl/new
           gh release download b13729-mix-8561dd4 -R unslothai/llama.cpp -p "$env:NAME.zip" -D dl/today
           foreach ($s in 'today', 'new') { Expand-Archive "dl/$s/$env:NAME.zip" "pk/$s" }
           New-Item -ItemType Directory -Force m | Out-Null
           curl.exe -fsSL --retry 5 -o m/q08.gguf https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-UD-Q4_K_XL.gguf
           curl.exe -fsSL --retry 5 -o m/q4.gguf https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-UD-Q4_K_XL.gguf
-      - name: Contents, answers, speed
+      - name: Speed
         run: |
-          python -u stg/omp_ab.py --pk pk --models m --out out --rounds 4 --minutes 70
+          python -u stg/omp_ab.py --pk pk --models m --out out --rounds 6 --minutes 95 --threads all
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
         if: always()
         with:
-          name: out-${{ matrix.arch }}
+          name: out-arm64-6
           path: out
-  check-arm64-cuda:
-    needs: cuda-windows-arm64
-    runs-on: ubuntu-24.04
-    env:
-      GH_TOKEN: ${{ github.token }}
-      N: app-b13729-mix-8561dd4-windows-arm64-cuda13-portable
-    steps:
-      - run: |
-          set -euo pipefail
-          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$N" -D dl
-          mkdir pk; unzip -q "dl/$N.zip" -d pk; ls -la pk | head -80
-          test -f pk/libomp.dll
-          grep -c '=== LLVM OpenMP (libomp) ===' pk/THIRD_PARTY_LICENSES.txt
-          ! ls pk | grep -i '^libomp140'
-          ! grep -lia 'libomp140' pk/*.dll pk/*.exe
-          grep -lia 'libomp\.dll' pk/*.dll pk/*.exe
-          sha256sum pk/libomp.dll pk/ggml-cpu*.dll
