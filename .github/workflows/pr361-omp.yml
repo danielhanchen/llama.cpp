@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-name: PR 361 ARM64 speed, six rounds
+name: PR 361 ARM64 CUDA package without a card
 on:
   push:
     branches: ['pr-361-omp-*']
@@ -9,32 +9,38 @@ permissions:
 jobs:
   arm64:
     runs-on: windows-11-arm
-    timeout-minutes: 110
+    timeout-minutes: 40
     defaults:
       run:
         shell: pwsh
     env:
       GH_TOKEN: ${{ github.token }}
-      NAME: app-b13729-mix-8561dd4-windows-arm64-cpu
+      NAME: app-b13729-mix-8561dd4-windows-arm64-cuda13-portable
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
         with:
           sparse-checkout: stg
-      - name: Both packages and the models
+      - name: Start both packages and compare the answers
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           gh run download 52683003011 -R $env:GITHUB_REPOSITORY -n $env:NAME -D dl/new
           gh release download b13729-mix-8561dd4 -R unslothai/llama.cpp -p "$env:NAME.zip" -D dl/today
-          foreach ($s in 'today', 'new') { Expand-Archive "dl/$s/$env:NAME.zip" "pk/$s" }
-          New-Item -ItemType Directory -Force m | Out-Null
-          curl.exe -fsSL --retry 5 -o m/q08.gguf https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-UD-Q4_K_XL.gguf
-          curl.exe -fsSL --retry 5 -o m/q4.gguf https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-UD-Q4_K_XL.gguf
-      - name: Speed
-        run: |
-          python -u stg/omp_ab.py --pk pk --models m --out out --rounds 6 --minutes 95 --threads all
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
-        if: always()
-        with:
-          name: out-arm64-6
-          path: out
+          foreach ($s in 'today', 'new') { Expand-Archive "dl/$s/$env:NAME.zip" "pk/$s"; Get-ChildItem "pk/$s" -Recurse -Filter 'libomp*' | Select-Object FullName, Length }
+          curl.exe -fsSL --retry 5 -o model.gguf https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-UD-Q4_K_XL.gguf
+          $PSNativeCommandUseErrorActionPreference = $false
+          $out = @{}; $bad = @()
+          foreach ($s in 'today', 'new') {
+            $exe = (Get-ChildItem "pk/$s" -Recurse -Filter llama-server.exe)[0]
+            $p = Start-Process $exe.FullName -WorkingDirectory $exe.DirectoryName -ArgumentList '-m', (Resolve-Path model.gguf).Path, '--port', '8099', '-c', '4096', '-np', '1' -PassThru -RedirectStandardError "$s.err" -RedirectStandardOutput "$s.out"
+            $ok = $false; foreach ($i in 1..120) { if ($p.HasExited) { break }; try { $null = Invoke-RestMethod http://127.0.0.1:8099/health -TimeoutSec 2; $ok = $true; break } catch { Start-Sleep 1 } }
+            if (-not $ok) { Get-Content "$s.err", "$s.out" -Tail 60; throw "$s did not start" }
+            $r = foreach ($q in 'The capital of France is', 'def fibonacci(n):', 'Water boils at') { (Invoke-RestMethod http://127.0.0.1:8099/completion -Method Post -ContentType 'application/json' -Body (@{ prompt = $q; n_predict = 64; temperature = 0; seed = 1; cache_prompt = $false } | ConvertTo-Json)).content }
+            $out[$s] = $r -join "`n--`n"; Write-Host "[$s] $($r[0])"
+            $m = @((Get-Process -Id $p.Id).Modules | Where-Object { $_.ModuleName -match '^(libomp|ggml|cu)' } | ForEach-Object FileName); $m
+            if ($s -eq 'new' -and -not ($m -match 'libomp\.dll$')) { $bad += 'libomp.dll is not loaded' }
+            Get-Content "$s.err", "$s.out" | Select-String 'cuda|backend' | Select-Object -First 8
+            Stop-Process -Id $p.Id; $p.WaitForExit()
+          }
+          if ($out.today -cne $out.new) { $bad += 'answers differ' } else { 'ANSWERS equal' }
+          if ($bad) { $bad; exit 1 }
+          'VERDICT PASS'
